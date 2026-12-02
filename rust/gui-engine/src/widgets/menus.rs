@@ -122,6 +122,10 @@ pub struct MenuState {
     /// pixels): its release there is the end of that click, not a choice.
     #[serde(default)]
     pub held: Option<(i64, i64)>,
+    /// How far each open level's panel is scrolled, in pixels: a panel
+    /// taller than the window scrolls instead of losing its last rows.
+    #[serde(default)]
+    pub scroll: Vec<i64>,
 }
 
 impl Default for MenuState {
@@ -136,6 +140,7 @@ impl Default for MenuState {
             typeahead: String::new(),
             typeahead_time: 0,
             held: None,
+            scroll: vec![],
         }
     }
 }
@@ -360,6 +365,65 @@ fn row_at(items: &[MenuItem], theme: &Theme, width: i64, ly: i64) -> i64 {
     -1
 }
 
+// The band at a scrolled panel's edge that marks rows past it.
+fn band_h(theme: &Theme) -> i64 {
+    theme.px(18)
+}
+
+// How far a panel of `items` placed at `panel` can scroll.
+fn max_scroll(items: &[MenuItem], theme: &Theme, panel: Rect) -> i64 {
+    let last = row_rect(items, theme, panel.width, items.len() as i64 - 1);
+    (last.bottom() + pad(theme) - panel.height).max(0)
+}
+
+fn scroll_of(s: &MenuState, level: i64) -> i64 {
+    s.scroll.get(level as usize).copied().unwrap_or(0)
+}
+
+fn set_scroll(s: &mut MenuState, level: i64, value: i64) {
+    while s.scroll.len() <= level as usize {
+        s.scroll.push(0)
+    }
+    s.scroll[level as usize] = value
+}
+
+// Whether rows lie hidden above and below a panel scrolled by `scroll`.
+fn bands(items: &[MenuItem], theme: &Theme, panel: Rect, scroll: i64) -> (bool, bool) {
+    (scroll > 0, scroll < max_scroll(items, theme, panel))
+}
+
+// The row at window y `y` of a scrolled panel; -1 over a band or no row.
+fn row_at_scrolled(items: &[MenuItem], theme: &Theme, panel: Rect, scroll: i64, y: i64) -> i64 {
+    let (above, below) = bands(items, theme, panel, scroll);
+    if (above && y < panel.y + band_h(theme)) || (below && y >= panel.bottom() - band_h(theme)) {
+        return -1;
+    }
+    row_at(items, theme, panel.width, y - panel.y + scroll)
+}
+
+// The scroll that shows row `row` whole between the bands.
+fn revealing(items: &[MenuItem], theme: &Theme, panel: Rect, scroll: i64, row: i64) -> i64 {
+    let most = max_scroll(items, theme, panel);
+    if row < 0 || most == 0 {
+        return scroll.clamp(0, most);
+    }
+    let r = row_rect(items, theme, panel.width, row);
+    let band = band_h(theme);
+    let (above, below) = bands(items, theme, panel, scroll);
+    let top = scroll + if above { band } else { 0 };
+    let bottom = scroll + panel.height - if below { band } else { 0 };
+    let wanted = if r.y < top {
+        let up = r.y - band;
+        if up <= band { 0 } else { up }
+    } else if r.bottom() > bottom {
+        let down = r.bottom() - panel.height + band;
+        if down >= most - band { most } else { down }
+    } else {
+        scroll
+    };
+    wanted.clamp(0, most)
+}
+
 fn selectable(it: &MenuItem, registry: &[Command]) -> bool {
     match it {
         MenuItem::Separator | MenuItem::Header(_) => false,
@@ -512,6 +576,7 @@ fn open_bar_menu(
     s.open = i;
     s.title = i;
     s.keyboard = keyboard;
+    s.scroll = vec![];
     let items = visible(&b.menus[i as usize].items, &cx.registry);
     s.path = vec![if keyboard {
         step(&items, -1, 1, &cx.registry)
@@ -627,6 +692,7 @@ fn close_all(owner: &str, st: &mut StateStore, cx: &mut EventCx) {
     let mut s = st.menu(owner);
     s.open = -1;
     s.path = vec![];
+    s.scroll = vec![];
     st.set(owner, WState::Menu(s));
     cx.close_popup(owner, 0)
 }
@@ -711,12 +777,26 @@ pub fn paint_panel(root: &[MenuItem], owner: &str, level: i64, rect: Rect, cx: &
     );
     let body = theme.font(TextRole::Menu);
     let small = body.clone();
+    let scroll = scroll_of(&s, level).clamp(0, max_scroll(&items, &theme, rect));
+    let (above, below) = bands(&items, &theme, rect, scroll);
+    let band = band_h(&theme);
+    let rows_top = rect.y + if above { band } else { 0 };
+    let rows_bottom = rect.bottom() - if below { band } else { 0 };
     let saved = cx.canvas.clip;
-    cx.canvas.push_clip(rect);
+    cx.canvas.push_clip(Rect::new(
+        rect.x,
+        rows_top,
+        rect.width,
+        rows_bottom - rows_top,
+    ));
     let mut i = 0;
     while i < items.len() {
         let it = &items[i];
-        let r = row_rect(&items, &theme, rect.width, i as i64).offset(rect.x, rect.y);
+        let r = row_rect(&items, &theme, rect.width, i as i64).offset(rect.x, rect.y - scroll);
+        if r.bottom() <= rows_top || r.y >= rows_bottom {
+            i += 1;
+            continue;
+        }
         match it {
             MenuItem::Separator => cx.canvas.rect(
                 r.x + theme.px(8),
@@ -828,7 +908,23 @@ pub fn paint_panel(root: &[MenuItem], owner: &str, level: i64, rect: Rect, cx: &
         }
         i += 1;
     }
-    cx.canvas.pop_clip(saved)
+    cx.canvas.pop_clip(saved);
+    let isz = theme.px(theme.shape.field_icon);
+    let marks = [
+        (above, rect.y, Icon::ChevronUp),
+        (below, rows_bottom, Icon::ChevronDown),
+    ];
+    for (shown, y, icon) in marks {
+        if shown {
+            cx.icon(
+                &icon,
+                rect.x + (rect.width - isz) / 2,
+                y + (band - isz) / 2,
+                isz,
+                theme.text_muted,
+            )
+        }
+    }
 }
 
 // Opens the submenu at row `row` of `level` beside the panel.
@@ -858,6 +954,8 @@ fn open_sub(
     } else {
         s.path[level as usize] = row
     };
+    let scroll = scroll_of(&s, level);
+    s.scroll.truncate((level + 1) as usize);
     let sub_items = visible(sub, &cx.registry);
     s.path.push(if keyboard {
         step(&sub_items, -1, 1, &cx.registry)
@@ -865,7 +963,7 @@ fn open_sub(
         -1
     });
     st.set(owner, WState::Menu(s));
-    let r = row_rect(&items, &cx.theme, panel.width, row).offset(panel.x, panel.y);
+    let r = row_rect(&items, &cx.theme, panel.width, row).offset(panel.x, panel.y - scroll);
     let size = panel_size(&sub_items, &cx.theme, &cx.registry);
     cx.open_popup(&PopupRequest::new(
         owner,
@@ -922,13 +1020,40 @@ pub fn panel_event(
     while s.path.len() <= level as usize {
         s.path.push(-1)
     }
+    let open = s.open;
+    let scroll = scroll_of(&s, level).clamp(0, max_scroll(&items, &cx.theme, rect));
     match ev {
         Event::PointerMove { x, y, .. } => {
             if s.held.is_some_and(|at| at != (*x, *y)) {
                 s.held = None;
                 st.set(owner, WState::Menu(s.clone()));
             }
-            let row = row_at(&items, &cx.theme, rect.width, y - rect.y);
+            let (above, below) = bands(&items, &cx.theme, rect, scroll);
+            let band = band_h(&cx.theme);
+            let dir = if above && *y < rect.y + band {
+                -1
+            } else if below && *y >= rect.bottom() - band {
+                1
+            } else {
+                0
+            };
+            let was = st.field(owner, "scrolling", "");
+            if dir == 0 {
+                st.set_field(owner, "scrolling", "");
+            } else {
+                st.set_field(
+                    owner,
+                    "scrolling",
+                    &format!(
+                        "{}:{}:{}:{}:{}:{}",
+                        level, dir, rect.x, rect.y, rect.width, rect.height
+                    ),
+                );
+                if was.is_empty() {
+                    cx.start_timer(owner, "menu-scroll", SCROLL_STEP_MS)
+                }
+            }
+            let row = row_at_scrolled(&items, &cx.theme, rect, scroll, *y);
             if row >= 0
                 && row != s.path[level as usize]
                 && selectable(&items[row as usize], &cx.registry)
@@ -960,7 +1085,7 @@ pub fn panel_event(
                 st.set(owner, WState::Menu(s));
             }
             if !still && (*button == MouseButton::Left || *button == MouseButton::Right) {
-                let row = row_at(&items, &cx.theme, rect.width, y - rect.y);
+                let row = row_at_scrolled(&items, &cx.theme, rect, scroll, *y);
                 if row >= 0 {
                     activate(root, owner, level, row, rect, false, st, cx)
                 }
@@ -968,6 +1093,17 @@ pub fn panel_event(
             cx.consume()
         }
         Event::PointerDown { .. } => cx.consume(),
+        Event::PointerLeave => st.set_field(owner, "scrolling", ""),
+        Event::Scroll { dy, .. } => {
+            let by = (dy * row_h(&cx.theme) as f64).round() as i64;
+            let next = (scroll - by).clamp(0, max_scroll(&items, &cx.theme, rect));
+            if next != scroll {
+                set_scroll(&mut s, level, next);
+                st.set(owner, WState::Menu(s));
+                cx.redraw = true;
+            }
+            cx.consume()
+        }
         Event::KeyDown { key, .. } => {
             let cur = s.path[level as usize];
             let back = if cx.theme.rtl { Key::Right } else { Key::Left };
@@ -1095,9 +1231,88 @@ pub fn panel_event(
                     cx.redraw = true;
                 }
             }
+            reveal_highlight(&items, owner, level, open, rect, st, &cx.theme);
             cx.consume()
         }
         _ => (),
+    }
+}
+
+const SCROLL_STEP_MS: i64 = 50;
+
+// Scrolls the panel at `level` so its highlighted row shows, while the same
+// menu `open` is still open.
+fn reveal_highlight(
+    items: &[MenuItem],
+    owner: &str,
+    level: i64,
+    open: i64,
+    panel: Rect,
+    st: &mut StateStore,
+    theme: &Theme,
+) {
+    let mut s = st.menu(owner);
+    if s.open != open || s.open < 0 || level >= s.path.len() as i64 {
+        return;
+    }
+    let now = scroll_of(&s, level);
+    let wanted = revealing(items, theme, panel, now, s.path[level as usize]);
+    if wanted != now {
+        set_scroll(&mut s, level, wanted);
+        st.set(owner, WState::Menu(s));
+    }
+}
+
+/// The timer of a menu's owner fired: a submenu's hover delay or a step of
+/// scrolling while the pointer rests on a panel's edge band.
+pub fn menu_timer(
+    root: &[MenuItem],
+    owner: &str,
+    tag: &str,
+    st: &mut StateStore,
+    cx: &mut EventCx,
+) {
+    match tag {
+        "submenu" => hover_timer(root, owner, st, cx),
+        "menu-scroll" => scroll_timer(root, owner, st, cx),
+        _ => (),
+    }
+}
+
+/// Whether timer `tag` belongs to a menu (see `menu_timer`).
+pub fn is_menu_timer(tag: &str) -> bool {
+    tag == "submenu" || tag == "menu-scroll"
+}
+
+fn scroll_timer(root: &[MenuItem], owner: &str, st: &mut StateStore, cx: &mut EventCx) {
+    let spec = st.field(owner, "scrolling", "");
+    let parts = spec
+        .split(':')
+        .map(|p| p.parse::<i64>().unwrap_or(0))
+        .collect::<Vec<_>>();
+    if parts.len() != 6 {
+        return;
+    }
+    let (level, dir) = (parts[0], parts[1]);
+    let panel = Rect::new(parts[2], parts[3], parts[4], parts[5]);
+    let mut s = st.menu(owner);
+    if s.open < 0 {
+        st.set_field(owner, "scrolling", "");
+        return;
+    }
+    let items = level_items(root, &s, level, &cx.registry);
+    let most = max_scroll(&items, &cx.theme, panel);
+    let now = scroll_of(&s, level);
+    let next = (now + dir * (row_h(&cx.theme) / 3).max(1)).clamp(0, most);
+    if next != now {
+        set_scroll(&mut s, level, next);
+        st.set(owner, WState::Menu(s));
+        cx.redraw = true;
+    }
+    if next > 0 && next < most {
+        cx.start_timer(owner, "menu-scroll", SCROLL_STEP_MS)
+    } else {
+        st.set_field(owner, "scrolling", "")
     }
 }
 
@@ -1141,11 +1356,14 @@ pub fn menu_bar_semantics(b: &MenuBar, node: &Node, st: &StateStore) -> Option<A
     Some(bar)
 }
 
-/// The accessibility tree of an open menu level (for the popup layer).
+/// The accessibility tree of an open menu level placed at `panel` (window
+/// pixels), for the popup layer.
 pub fn panel_semantics(
     root: &[MenuItem],
     owner: &str,
     level: i64,
+    panel: Rect,
+    theme: &Theme,
     st: &StateStore,
     registry: &[Command],
 ) -> AccessNode {
@@ -1153,12 +1371,22 @@ pub fn panel_semantics(
     let items = level_items(root, &s, level, registry);
     let mut menu = AccessNode::new(Role::Menu, "");
     menu.id = format!("{}#menu{}", owner, level);
+    menu.bounds = panel;
+    let scroll = scroll_of(&s, level).clamp(0, max_scroll(&items, theme, panel));
+    let at = |i: usize| {
+        let r = row_rect(&items, theme, panel.width, i as i64);
+        Rect::new(panel.x + r.x, panel.y + r.y - scroll, r.width, r.height)
+    };
     let mut i = 0;
     let n = items.len();
     while i < n {
         let it = &items[i];
         match it {
-            MenuItem::Separator => menu.children.push(AccessNode::new(Role::Separator, "")),
+            MenuItem::Separator => {
+                let mut node = AccessNode::new(Role::Separator, "");
+                node.bounds = at(i);
+                menu.children.push(node)
+            }
             _ => {
                 let (label, _) = mnemonic(&item_label(it, registry));
                 let checked = item_checked(it, registry);
@@ -1173,6 +1401,7 @@ pub fn panel_semantics(
                     }
                 };
                 let mut node = AccessNode::new(role, &label);
+                node.bounds = at(i);
                 node.disabled = !item_enabled(it, registry);
                 node.checked = checked;
                 node.selected = level < s.path.len() as i64 && s.path[level as usize] == i as i64;
@@ -1215,6 +1444,7 @@ pub fn open_menu(
     let mut s = st.menu(owner);
     s.open = 0;
     s.keyboard = keyboard;
+    s.scroll = vec![];
     let shown = visible(items, &cx.registry);
     s.path = vec![if keyboard {
         step(&shown, -1, 1, &cx.registry)

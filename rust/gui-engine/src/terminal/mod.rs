@@ -140,6 +140,10 @@ pub enum Event {
     PasteHeld(String),
     /// The terminal's view took keyboard focus, as a click on it gives it.
     Focused,
+    /// The terminal's view gave keyboard focus to another control.
+    Unfocused,
+    /// Whether text on the screen is selected, sent when that changes.
+    Selected(bool),
     /// What runs in front and where: the program name of the job in the
     /// terminal's foreground, empty while the program itself is in front
     /// (or where the system names no job), and the directory `cwd` reports.
@@ -206,6 +210,8 @@ struct Entry {
     budget: Budget,
     _lease: Lease,
     selection: Option<(Cell, Cell)>,
+    // Whether the application last heard that text is selected.
+    selection_reported: bool,
     scrolled: usize,
     exit: Option<Result<u32, String>>,
     exit_reported: bool,
@@ -408,6 +414,7 @@ pub fn create(options: &Options, budget: Budget) -> Result<i64, String> {
             budget,
             _lease: lease,
             selection: None,
+            selection_reported: false,
             scrolled: 0,
             exit: None,
             exit_reported: false,
@@ -1212,6 +1219,11 @@ pub(crate) fn pump(budget: &Budget, held: bool) -> (bool, Vec<UiMsg>) {
         // session again.
         if entry.paste.is_some() {
             feed_paste(entry);
+        }
+        let selected = entry.selection.is_some_and(|(a, b)| a != b);
+        if selected != entry.selection_reported {
+            entry.selection_reported = selected;
+            events.push(UiMsg::Terminal(*id, Event::Selected(selected)));
         }
     }
     (changed, events)

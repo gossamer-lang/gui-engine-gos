@@ -1813,8 +1813,11 @@ impl Widget {
             Widget::Split(s) => containers::split_event(s, node, ev, st, cx),
             Widget::Decorated(d) => containers::decorated_event(d, node, ev, st, cx),
             Widget::Button(b) => {
-                if *ev == Event::Timer("submenu".to_string()) && !b.menu.is_empty() {
-                    menus::hover_timer(&b.menu, &b.id, st, cx)
+                if let Event::Timer(tag) = ev
+                    && menus::is_menu_timer(tag)
+                    && !b.menu.is_empty()
+                {
+                    menus::menu_timer(&b.menu, &b.id, tag, st, cx)
                 } else {
                     buttons::button_event(b, node, ev, st, cx)
                 }
@@ -1833,15 +1836,19 @@ impl Widget {
                 if windowing::menu::has_native_menu_bar() {
                     return;
                 }
-                if *ev == Event::Timer("submenu".to_string()) {
-                    menus::hover_timer(&menus::bar_menu_items(b, st), &b.id, st, cx)
+                if let Event::Timer(tag) = ev
+                    && menus::is_menu_timer(tag)
+                {
+                    menus::menu_timer(&menus::bar_menu_items(b, st), &b.id, tag, st, cx)
                 } else {
                     menus::menu_bar_event(b, node, ev, st, cx)
                 }
             }
             Widget::ContextMenu(m) => {
-                if *ev == Event::Timer("submenu".to_string()) {
-                    menus::hover_timer(&m.items, &m.id, st, cx)
+                if let Event::Timer(tag) = ev
+                    && menus::is_menu_timer(tag)
+                {
+                    menus::menu_timer(&m.items, &m.id, tag, st, cx)
                 } else {
                     menus::context_event(m, node, ev, st, cx)
                 }
@@ -1908,6 +1915,8 @@ impl Widget {
     pub fn popup_semantics(
         &self,
         popup: &PopupRequest,
+        panel: Rect,
+        theme: &Theme,
         st: &StateStore,
         registry: &[crate::commands::Command],
     ) -> Option<AccessNode> {
@@ -1916,6 +1925,8 @@ impl Widget {
                 &menus::bar_menu_items(b, st),
                 &b.id,
                 popup.level,
+                panel,
+                theme,
                 st,
                 registry,
             )),
@@ -1923,6 +1934,8 @@ impl Widget {
                 &m.items,
                 &m.id,
                 popup.level,
+                panel,
+                theme,
                 st,
                 registry,
             )),
@@ -1934,6 +1947,8 @@ impl Widget {
                         &b.menu,
                         &b.id,
                         popup.level,
+                        panel,
+                        theme,
                         st,
                         registry,
                     ))

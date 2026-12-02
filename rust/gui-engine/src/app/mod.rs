@@ -168,6 +168,9 @@ pub struct WindowState {
     pub grow_base: i64,
     /// The pixel height a growing window last asked for.
     pub grow_target: i64,
+    /// The popup under the pointer, by owner and level, told when the
+    /// pointer leaves it.
+    pub popup_hover: Option<(String, i64)>,
     /// A growing window's view height in pixels when not held to the window.
     pub content_height: i64,
     /// Escape and losing activation close it (`WindowStyle::dismissible`).
@@ -886,6 +889,7 @@ impl Session {
             layout_causes: vec![],
             grow_base: 0,
             grow_target: 0,
+            popup_hover: None,
             content_height: 0,
             dismissible: style.dismissible,
             focused_once: false,
@@ -2814,6 +2818,14 @@ impl Session {
             return;
         }
         let pi = self.popup_at(w, x, y);
+        let under = (pi >= 0).then(|| {
+            let r = &self.windows[w as usize].popups[pi as usize].request;
+            (r.owner.clone(), r.level)
+        });
+        if self.windows[w as usize].popup_hover != under {
+            self.popup_left(w);
+            self.windows[w as usize].popup_hover = under;
+        }
         if pi >= 0 {
             self.popup_dispatch(w, pi, &ev);
             return;
@@ -2864,7 +2876,23 @@ impl Session {
         self.cursor = Some(next);
     }
 
+    // Tells the popup the pointer was over, while it is still open, that the
+    // pointer left it.
+    fn popup_left(&mut self, w: i64) {
+        let Some((owner, level)) = self.windows[w as usize].popup_hover.take() else {
+            return;
+        };
+        let at = self.windows[w as usize]
+            .popups
+            .iter()
+            .position(|p| p.request.owner == owner && p.request.level == level);
+        if let Some(i) = at {
+            self.popup_dispatch(w, i as i64, &Event::PointerLeave);
+        }
+    }
+
     fn pointer_left(&mut self, w: i64) {
+        self.popup_left(w);
         let old = self.windows[w as usize].hover.clone();
         for id in old {
             self.send_to(w, &id, &Event::PointerLeave)
@@ -5931,8 +5959,11 @@ impl Session {
             if path.is_empty() {
                 continue;
             };
-            if let Some(n) = path[path.len() - 1].widget.popup_semantics(
+            let owner = &path[path.len() - 1];
+            if let Some(n) = owner.widget.popup_semantics(
                 &p.request,
+                p.rect,
+                &owner.theme,
                 &win.states,
                 &win.commands.commands,
             ) {
@@ -6690,6 +6721,129 @@ mod popup_tests {
             assert!(s.windows[0].popups.is_empty());
             assert_eq!(s.windows[0].states.menu("menu").open, -1);
             assert!(!s.semantics(0).dump().contains("expanded"));
+            s.shutdown();
+        })
+    }
+
+    // A window 140 px tall under a context menu of twelve commands, each
+    // named "Item N" and run as "cmd.N".
+    fn tall_menu_session(
+        name: &str,
+    ) -> (
+        crate::app::Session,
+        std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    ) {
+        let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = ran.clone();
+        let mut s = crate::app::start(name, &format!("dev.gossamer.gui-{name}")).unwrap();
+        s.set_shell(
+            move |m| {
+                if let UiMsg::Command(id) = m {
+                    heard.borrow_mut().push(id)
+                }
+            },
+            |_| {
+                let items = (1..=12)
+                    .map(|n| menus::labeled(&format!("cmd.{n}"), &format!("Item {n}")))
+                    .collect::<Vec<_>>();
+                Widget::column(
+                    &[Widget::button("target", "Target").context_menu("ctx", &items)],
+                    8,
+                )
+                .padding(8)
+            },
+            |_| {
+                (1..=12)
+                    .map(|n| {
+                        crate::commands::Command::new(&format!("cmd.{n}"), &format!("Item {n}"))
+                    })
+                    .collect()
+            },
+        );
+        s.open_window("main", name, 320, 140).unwrap();
+        (s, ran)
+    }
+
+    fn item_bounds(s: &crate::app::Session, label: &str) -> crate::geometry::Rect {
+        let tree = s.semantics(0);
+        let mut stack = vec![tree];
+        while let Some(n) = stack.pop() {
+            if n.name == label && n.role == crate::accessibility::Role::MenuItem {
+                return n.bounds;
+            }
+            stack.extend(n.children);
+        }
+        panic!("no menu item {label}")
+    }
+
+    #[test]
+    fn a_menu_taller_than_its_window_scrolls_to_its_last_entries() {
+        crate::testing::on_ui_thread(|| {
+            let config = crate::services::private_test_config();
+            let _defer = scopeguard::guard((), |_| {
+                crate::services::remove_test_config(&config);
+            });
+            let (mut s, ran) = tall_menu_session("menu-scroll-wheel");
+            let r = s.rect_of("target").unwrap();
+            s.right_click_at(r.x + 4, r.y + 4).unwrap();
+            let panel = s.windows[0].popups[0].rect;
+            assert!(item_bounds(&s, "Item 12").y >= panel.bottom());
+            let (x, y) = (panel.center_x(), panel.center_y());
+            for _ in 0..20 {
+                s.scroll_at(x, y, -1.0).unwrap();
+            }
+            let last = item_bounds(&s, "Item 12");
+            assert!(
+                last.y >= panel.y && last.bottom() <= panel.bottom(),
+                "{last:?} in {panel:?}"
+            );
+            s.click_at(last.center_x(), last.center_y()).unwrap();
+            s.flush().unwrap();
+            assert_eq!(*ran.borrow(), vec!["cmd.12".to_string()]);
+            s.shutdown();
+        })
+    }
+
+    #[test]
+    fn the_keyboard_and_the_edge_band_scroll_a_tall_menu() {
+        crate::testing::on_ui_thread(|| {
+            let config = crate::services::private_test_config();
+            let _defer = scopeguard::guard((), |_| {
+                crate::services::remove_test_config(&config);
+            });
+            let (mut s, ran) = tall_menu_session("menu-scroll-keys");
+            let r = s.rect_of("target").unwrap();
+            s.right_click_at(r.x + 4, r.y + 4).unwrap();
+            let panel = s.windows[0].popups[0].rect;
+            s.press(Key::End, Mods::default()).unwrap();
+            let last = item_bounds(&s, "Item 12");
+            assert!(
+                last.y >= panel.y && last.bottom() <= panel.bottom(),
+                "{last:?} in {panel:?}"
+            );
+            s.press(Key::Home, Mods::default()).unwrap();
+            assert!(item_bounds(&s, "Item 1").y >= panel.y);
+            // Resting on the bottom band scrolls until the last entry shows,
+            // and leaving the panel stops it.
+            s.move_pointer(panel.center_x(), panel.bottom() - 3, false)
+                .unwrap();
+            s.advance(150).unwrap();
+            let partway = item_bounds(&s, "Item 1").y;
+            assert!(
+                partway < panel.y,
+                "{partway} did not scroll from {}",
+                panel.y
+            );
+            s.move_pointer(panel.right() + 20, panel.bottom() - 3, false)
+                .unwrap();
+            s.advance(500).unwrap();
+            assert_eq!(item_bounds(&s, "Item 1").y, partway);
+            s.move_pointer(panel.center_x(), panel.bottom() - 3, false)
+                .unwrap();
+            s.advance(5_000).unwrap();
+            let last = item_bounds(&s, "Item 12");
+            assert!(last.bottom() <= panel.bottom(), "{last:?} in {panel:?}");
+            assert!(ran.borrow().is_empty());
             s.shutdown();
         })
     }

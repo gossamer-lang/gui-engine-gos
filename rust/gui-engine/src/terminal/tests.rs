@@ -786,6 +786,105 @@ mod session {
     }
 
     #[test]
+    fn the_application_hears_when_text_is_selected_and_when_focus_leaves() {
+        crate::testing::on_ui_thread(|| {
+            let config = crate::services::private_test_config();
+            let _defer = scopeguard::guard((), |_| {
+                crate::services::remove_test_config(&config);
+            });
+            let mut s =
+                crate::app::start("Selected", "dev.gossamer.gui-terminal-selected").unwrap();
+            let id = create(&options(8, 40, 100), crate::app::effects::current_budget()).unwrap();
+            let events = Rc::new(RefCell::new(Vec::new()));
+            let heard = events.clone();
+            s.set_shell(
+                move |m| {
+                    if let UiMsg::Terminal(_, event) = m {
+                        heard.borrow_mut().push(event);
+                    }
+                },
+                move |_| {
+                    Widget::column(
+                        &[
+                            Widget::Terminal(widget::View::new("term", id, "Selected")),
+                            Widget::text_field("field", "", ""),
+                        ],
+                        0,
+                    )
+                },
+                |_| vec![],
+            );
+            s.open_window("main", "Selected", 420, 240).unwrap();
+            feed(id, b"alpha beta").unwrap();
+            s.flush().unwrap();
+            let r = s.rect_of("term").unwrap();
+            s.drag(r.x + 6, r.y + 8, r.x + 60, r.y + 8).unwrap();
+            s.flush().unwrap();
+            let selections = |events: &[Event]| {
+                events
+                    .iter()
+                    .filter_map(|e| match e {
+                        Event::Selected(on) => Some(*on),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(selections(&events.borrow()), vec![true]);
+            s.click_at(r.x + 100, r.y + 40).unwrap();
+            s.flush().unwrap();
+            assert_eq!(selections(&events.borrow()), vec![true, false]);
+            s.set_focus(0, "field");
+            s.flush().unwrap();
+            assert_eq!(events.borrow().last(), Some(&Event::Unfocused));
+            s.shutdown();
+        })
+    }
+
+    #[test]
+    fn copy_chosen_from_the_context_menu_copies_the_selection() {
+        crate::testing::on_ui_thread(|| {
+            let config = crate::services::private_test_config();
+            let _defer = scopeguard::guard((), |_| {
+                crate::services::remove_test_config(&config);
+            });
+            let mut s =
+                crate::app::start("MenuCopy", "dev.gossamer.gui-terminal-menu-copy").unwrap();
+            let id = create(&options(8, 40, 100), crate::app::effects::current_budget()).unwrap();
+            s.set_shell(
+                |_| {},
+                move |_| {
+                    Widget::Terminal(widget::View::new("term", id, "MenuCopy")).context_menu(
+                        "ctx",
+                        &[crate::widgets::menus::labeled("edit.copy", "Copy")],
+                    )
+                },
+                |_| vec![crate::commands::Command::new("edit.copy", "Copy")],
+            );
+            s.open_window("main", "MenuCopy", 420, 240).unwrap();
+            feed(id, b"4.0K\t./alpha\r\n8.0K\t./beta").unwrap();
+            s.windows[0].dirty = true;
+            s.flush().unwrap();
+            let r = s.rect_of("term").unwrap();
+            s.click_at(r.x + 8, r.y + 8).unwrap();
+            crate::services::clipboard::set_text("before");
+            select(id, Some((Cell { row: 1, col: 0 }, Cell { row: 1, col: 4 }))).unwrap();
+            let shown = snapshot(id).unwrap();
+            let cell_width = r.width as f64 / shown.cols as f64;
+            let row_height = r.height as f64 / shown.rows as f64;
+            s.right_click_at(
+                r.x + (10.0 * cell_width) as i64 + 4,
+                r.y + (1.5 * row_height) as i64 + 4,
+            )
+            .unwrap();
+            let menu = s.windows[0].popups[0].rect;
+            s.click_at(menu.x + menu.width / 2, menu.y + 12).unwrap();
+            assert!(s.windows[0].popups.is_empty());
+            assert_eq!(crate::services::clipboard::text(), "8.0K");
+            s.shutdown();
+        })
+    }
+
+    #[test]
     fn ctrl_shift_chords_and_f11_reach_the_window_commands_from_a_focused_terminal() {
         crate::testing::on_ui_thread(|| {
             let config = crate::services::private_test_config();

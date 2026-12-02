@@ -2241,7 +2241,10 @@ pub fn terminal_event(v: &View, node: &Node, ev: &Event, _st: &mut StateStore, c
             cx.redraw = true;
             cx.emit(&UiMsg::Terminal(v.terminal, TerminalEvent::Focused));
         }
-        Event::FocusOut => cx.redraw = true,
+        Event::FocusOut => {
+            cx.redraw = true;
+            cx.emit(&UiMsg::Terminal(v.terminal, TerminalEvent::Unfocused));
+        }
         _ => {}
     }
 }

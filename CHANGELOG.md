@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.0 - Gossamer 0.87.0
+
+- A menu taller than its window scrolls by wheel, arrow keys, or resting the pointer on its edge band.
+- Menu entries report their bounds to assistive technology.
+- Terminals report selection changes (`Selected`) and focus loss (`Unfocused`).
+- A popup hears `PointerLeave` when the pointer moves off it.
+- Builds on windowing-gos 0.4.6. Requires Gossamer 0.87.0.
+
 ## 0.6.3 - Gossamer 0.84.3
 
 - Builds on windowing-gos 0.4.3. Requires Gossamer 0.84.3.

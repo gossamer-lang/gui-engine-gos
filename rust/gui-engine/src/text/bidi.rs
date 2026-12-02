@@ -7,7 +7,8 @@
 // as ordinary neutrals, which differs from the reference only when a
 // bracket pair encloses text of the opposite direction.
 
-use crate::text::ucd::{BIDI, MIRROR};
+use icu_properties::CodePointMapData;
+use icu_properties::props::{BidiClass, BidiMirroringGlyph};
 
 pub const BIDI_L: i64 = 0;
 pub const BIDI_R: i64 = 1;
@@ -44,41 +45,40 @@ pub enum Direction {
     Rtl,
 }
 
-/// The bidi class of `c` from the pinned Unicode data.
+/// The bidi class of `c`.
 pub fn class(c: char) -> i64 {
-    let v = c as i64;
-    if let Some(class) = super::range_value(&BIDI, v) {
-        return class;
+    match CodePointMapData::<BidiClass>::new().get(c) {
+        BidiClass::RightToLeft => BIDI_R,
+        BidiClass::ArabicLetter => BIDI_AL,
+        BidiClass::EuropeanNumber => BIDI_EN,
+        BidiClass::EuropeanSeparator => BIDI_ES,
+        BidiClass::EuropeanTerminator => BIDI_ET,
+        BidiClass::ArabicNumber => BIDI_AN,
+        BidiClass::CommonSeparator => BIDI_CS,
+        BidiClass::NonspacingMark => BIDI_NSM,
+        BidiClass::BoundaryNeutral => BIDI_BN,
+        BidiClass::ParagraphSeparator => BIDI_B,
+        BidiClass::SegmentSeparator => BIDI_S,
+        BidiClass::WhiteSpace => BIDI_WS,
+        BidiClass::OtherNeutral => BIDI_ON,
+        BidiClass::LeftToRightEmbedding => BIDI_LRE,
+        BidiClass::LeftToRightOverride => BIDI_LRO,
+        BidiClass::RightToLeftEmbedding => BIDI_RLE,
+        BidiClass::RightToLeftOverride => BIDI_RLO,
+        BidiClass::PopDirectionalFormat => BIDI_PDF,
+        BidiClass::LeftToRightIsolate => BIDI_LRI,
+        BidiClass::RightToLeftIsolate => BIDI_RLI,
+        BidiClass::FirstStrongIsolate => BIDI_FSI,
+        BidiClass::PopDirectionalIsolate => BIDI_PDI,
+        _ => BIDI_L,
     }
-    // Unlisted code points: right-to-left in the Hebrew and Arabic
-    // blocks per DerivedBidiClass defaults, left-to-right elsewhere.
-    if (0x0590..=0x05ff).contains(&v)
-        || (0x07c0..=0x085f).contains(&v)
-        || (0xfb1d..=0xfb4f).contains(&v)
-        || (0x10800..=0x10fff).contains(&v)
-        || (0x1e800..=0x1edff).contains(&v)
-    {
-        return BIDI_R;
-    }
-    if (0x0600..=0x07bf).contains(&v)
-        || (0x0860..=0x08ff).contains(&v)
-        || (0xfb50..=0xfdcf).contains(&v)
-        || (0xfdf0..=0xfdff).contains(&v)
-        || (0xfe70..=0xfeff).contains(&v)
-        || (0x1ee00..=0x1eeff).contains(&v)
-    {
-        return BIDI_AL;
-    }
-    BIDI_L
 }
 
 /// The mirrored form of `c` for right-to-left display, or `c`.
 pub fn mirror(c: char) -> char {
-    let (pairs, _) = MIRROR.as_chunks::<3>();
-    pairs
-        .binary_search_by_key(&(c as i64), |&[code, ..]| code)
-        .ok()
-        .and_then(|i| char::from_u32(pairs[i][2] as u32))
+    CodePointMapData::<BidiMirroringGlyph>::new()
+        .get(c)
+        .mirroring_glyph
         .unwrap_or(c)
 }
 
@@ -612,18 +612,35 @@ pub fn visual_order(levels: &[i64]) -> Vec<i64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BIDI_AL, BIDI_EN, BIDI_L, BIDI_R, class, levels, mirror, visual_order};
+    use super::{BIDI_AL, BIDI_BN, BIDI_EN, BIDI_L, BIDI_R, class, levels, mirror, visual_order};
 
     fn chars(s: &str) -> Vec<char> {
         s.chars().collect()
     }
 
     #[test]
-    fn classes_come_from_the_pinned_data() {
+    fn classes_come_from_the_unicode_data() {
         assert_eq!(class('a'), BIDI_L);
         assert_eq!(class('\u{05d0}'), BIDI_R);
         assert_eq!(class('\u{0628}'), BIDI_AL);
         assert_eq!(class('7'), BIDI_EN)
+    }
+
+    #[test]
+    fn unlisted_code_points_take_their_block_defaults() {
+        assert_eq!(class('\u{05ff}'), BIDI_R);
+        assert_eq!(class('\u{07bf}'), BIDI_AL);
+        assert_eq!(class('\u{fdd0}'), BIDI_BN);
+        assert_eq!(class('\u{2065}'), BIDI_BN)
+    }
+
+    #[test]
+    fn mirroring_works_in_both_directions_of_a_pair() {
+        assert_eq!(mirror('('), ')');
+        assert_eq!(mirror(')'), '(');
+        assert_eq!(mirror('\u{223c}'), '\u{223d}');
+        assert_eq!(mirror('\u{223d}'), '\u{223c}');
+        assert_eq!(mirror('a'), 'a')
     }
 
     #[test]

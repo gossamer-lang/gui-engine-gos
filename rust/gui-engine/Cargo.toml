@@ -1,6 +1,6 @@
 [package]
 name = "gui-engine"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 publish = false
 
@@ -51,6 +51,9 @@ anyhow = "1"
 scopeguard = "1"
 unicase = "2"
 unicode-normalization = "0.1"
+# Bidi class, mirroring glyph, line break class, script and emoji
+# presentation, all from one Unicode release.
+icu_properties = "2.4"
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
 unicode-segmentation = "1"
 # Fetches over HTTPS with Rustls and the Mozilla roots, as Gossamer's own

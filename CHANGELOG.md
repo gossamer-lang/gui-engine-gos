@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.0 - Unicode data from ICU4X
+
+- Bidi classes, mirroring, line break classes, scripts, and emoji presentation come from ICU4X instead of the engine's own Unicode 15.1 tables, so characters added since then order, break, and shape correctly.
+- Builds on windowing-gos 0.4.6. Requires Gossamer 0.87.0.
+
 ## 0.7.0 - Gossamer 0.87.0
 
 - A menu taller than its window scrolls by wheel, arrow keys, or resting the pointer on its edge band.

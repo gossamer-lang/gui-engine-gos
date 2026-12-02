@@ -7,6 +7,8 @@
 use crate::memory::{ByteCache, SharedCache};
 use crate::strext::StrExt;
 use crate::unicode;
+use icu_properties::props::Script;
+use icu_properties::{CodePointMapData, PropertyNamesShort};
 use parking_lot::Mutex;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -21,7 +23,6 @@ use crate::text::font::ColorGlyph;
 use crate::text::fonts;
 use crate::text::fonts::{FaceId, Family};
 use crate::text::linebreak;
-use crate::text::ucd::{SCRIPT, SCRIPT_CODES, SCRIPT_NAMES};
 
 thread_local! { static WORK_CONTEXT: std::cell::RefCell<Option<crate::services::jobs::Context>> = const { std::cell::RefCell::new(None) }; }
 pub(crate) fn work_active() -> bool {
@@ -754,8 +755,8 @@ pub fn grapheme_boundaries(text: &str) -> Vec<i64> {
     out
 }
 
-fn script_of(c: char) -> i64 {
-    super::range_value(&SCRIPT, c as i64).unwrap_or(0)
+fn script_of(c: char) -> Script {
+    CodePointMapData::<Script>::new().get(c)
 }
 
 fn cached_paragraph(text: &str, style: &TextStyle, options: LayoutOptions) -> Vec<Line> {
@@ -992,7 +993,7 @@ fn itemize_and_shape(
         let c = chars[k];
         let mut script = script_of(c);
         // Common/inherited characters join the run they sit in.
-        if script <= 1 || SCRIPT_NAMES[script as usize] == "Inherited" {
+        if matches!(script, Script::Common | Script::Inherited | Script::Unknown) {
             script = if k > 0 { scripts[k - 1] } else { script };
         }
         scripts.push(script);
@@ -1172,15 +1173,15 @@ fn shape_run(
     range: std::ops::Range<usize>,
     rtl: bool,
     face_id: FaceId,
-    script: i64,
+    script: Script,
     features: &Features,
 ) -> Vec<GlyphInfo> {
     let face = fonts::face(face_id);
     let Some(font) = face.model() else {
         return vec![];
     };
-    let script = SCRIPT_CODES
-        .get(script as usize)
+    let script = PropertyNamesShort::<Script>::new()
+        .get(script)
         .and_then(|code| harfrust::Tag::new_checked(code.as_bytes()).ok())
         .and_then(harfrust::Script::from_iso15924_tag);
     let direction = if rtl {

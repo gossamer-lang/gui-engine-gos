@@ -3,6 +3,8 @@
 // discovered on demand and consulted only as fallback for characters the
 // bundled faces lack.
 
+use icu_properties::CodePointSetData;
+use icu_properties::props::EmojiPresentation;
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
@@ -15,7 +17,6 @@ use crate::text::catalog;
 use crate::text::catalog::FontRecord;
 use crate::text::font::{Face, FontBytes};
 use crate::text::system_fonts;
-use crate::text::ucd::EMOJI_PRESENTATION;
 use crate::text::variation;
 
 use crate::text::font_assets::{MONO, MONO_BOLD, SANS, SANS_BOLD};
@@ -362,7 +363,7 @@ fn shown_as_emoji(cluster: &[char]) -> bool {
     if cluster.contains(&'\u{FE0E}') || cluster.is_empty() {
         return false;
     };
-    super::range_value(&EMOJI_PRESENTATION, cluster[0] as i64).is_some()
+    CodePointSetData::new::<EmojiPresentation>().contains(cluster[0])
 }
 
 // The face for a cluster's base when no face covers the whole cluster.

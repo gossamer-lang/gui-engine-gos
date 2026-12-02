@@ -2,14 +2,16 @@
 // with the rules the table cannot express (LB8a zero-width joiner, LB21a
 // Hebrew hyphens, LB30a regional-indicator pairs) applied on top. Classes
 // AI, SG, XX, SA, and the Aksara classes resolve to AL; CJ resolves to
-// NS (the strict-line-breaking choice is left to callers).
+// NS (the strict-line-breaking choice is left to callers); HH resolves to
+// BA, the class U+2010 had before Unicode 16 gave it its own.
+
+use icu_properties::CodePointMapData;
+use icu_properties::props::LineBreak;
 
 use crate::strext::StrExt;
 use crate::unicode;
 
-use crate::text::ucd::LINE_BREAK;
-
-// Class indices as tools/gen-ucd.gos numbers them.
+// Class indices; the pair table names the first 32 through `ORDER`.
 const LB_XX: i64 = 0;
 const LB_BK: i64 = 1;
 const LB_CR: i64 = 2;
@@ -53,6 +55,12 @@ const LB_JV: i64 = 39;
 const LB_JT: i64 = 40;
 const LB_RI: i64 = 41;
 const LB_SA: i64 = 42;
+const LB_AK: i64 = 43;
+const LB_AP: i64 = 44;
+const LB_AS: i64 = 45;
+const LB_VF: i64 = 46;
+const LB_VI: i64 = 47;
+const LB_HH: i64 = 48;
 
 // Pair-table column/row order.
 const ORDER: [i64; 32] = [
@@ -105,27 +113,68 @@ pub struct Break {
     pub mandatory: bool,
 }
 
-/// The raw class of `c` from the pinned data (XX when unlisted).
+/// The raw class of `c`.
 pub fn raw_class(c: char) -> i64 {
-    let v = c as i64;
-    if let Some(class) = super::range_value(&LINE_BREAK, v) {
-        return class;
+    match CodePointMapData::<LineBreak>::new().get(c) {
+        LineBreak::MandatoryBreak => LB_BK,
+        LineBreak::CarriageReturn => LB_CR,
+        LineBreak::LineFeed => LB_LF,
+        LineBreak::CombiningMark => LB_CM,
+        LineBreak::NextLine => LB_NL,
+        LineBreak::Surrogate => LB_SG,
+        LineBreak::WordJoiner => LB_WJ,
+        LineBreak::ZWSpace => LB_ZW,
+        LineBreak::Glue => LB_GL,
+        LineBreak::Space => LB_SP,
+        LineBreak::ZWJ => LB_ZWJ,
+        LineBreak::BreakBoth => LB_B2,
+        LineBreak::BreakAfter => LB_BA,
+        LineBreak::BreakBefore => LB_BB,
+        LineBreak::Hyphen => LB_HY,
+        LineBreak::ContingentBreak => LB_CB,
+        LineBreak::ClosePunctuation => LB_CL,
+        LineBreak::CloseParenthesis => LB_CP,
+        LineBreak::Exclamation => LB_EX,
+        LineBreak::Inseparable => LB_IN,
+        LineBreak::Nonstarter => LB_NS,
+        LineBreak::OpenPunctuation => LB_OP,
+        LineBreak::Quotation => LB_QU,
+        LineBreak::InfixNumeric => LB_IS,
+        LineBreak::Numeric => LB_NU,
+        LineBreak::PostfixNumeric => LB_PO,
+        LineBreak::PrefixNumeric => LB_PR,
+        LineBreak::BreakSymbols => LB_SY,
+        LineBreak::Ambiguous => LB_AI,
+        LineBreak::Alphabetic => LB_AL,
+        LineBreak::ConditionalJapaneseStarter => LB_CJ,
+        LineBreak::EBase => LB_EB,
+        LineBreak::EModifier => LB_EM,
+        LineBreak::H2 => LB_H2,
+        LineBreak::H3 => LB_H3,
+        LineBreak::HebrewLetter => LB_HL,
+        LineBreak::Ideographic => LB_ID,
+        LineBreak::JL => LB_JL,
+        LineBreak::JV => LB_JV,
+        LineBreak::JT => LB_JT,
+        LineBreak::RegionalIndicator => LB_RI,
+        LineBreak::ComplexContext => LB_SA,
+        LineBreak::Aksara => LB_AK,
+        LineBreak::AksaraPrebase => LB_AP,
+        LineBreak::AksaraStart => LB_AS,
+        LineBreak::ViramaFinal => LB_VF,
+        LineBreak::Virama => LB_VI,
+        LineBreak::UnambiguousHyphen => LB_HH,
+        _ => LB_XX,
     }
-    // Unlisted CJK ideograph ranges default to ID per LineBreak.txt.
-    if (0x3400..=0x4dbf).contains(&v)
-        || (0x4e00..=0x9fff).contains(&v)
-        || (0xf900..=0xfaff).contains(&v)
-        || (0x20000..=0x3fffd).contains(&v)
-    {
-        return LB_ID;
-    }
-    LB_XX
 }
 
 fn resolved(c: char) -> i64 {
     let k = raw_class(c);
-    if k == LB_AI || k == LB_SG || k == LB_XX || k == LB_CB || k >= 43 {
+    if k == LB_AI || k == LB_SG || k == LB_XX || k == LB_CB || (LB_AK..=LB_VI).contains(&k) {
         return LB_AL;
+    };
+    if k == LB_HH {
+        return LB_BA;
     };
     if k == LB_SA {
         return if unicode::is_mark(c) { LB_CM } else { LB_AL };
@@ -284,7 +333,9 @@ mod tests {
 
     #[test]
     fn hyphens_break_after() {
-        assert_eq!(offsets("well-known"), vec![5, 10])
+        assert_eq!(offsets("well-known"), vec![5, 10]);
+        // U+2010 HYPHEN, three bytes, has its own class since Unicode 16.
+        assert_eq!(offsets("well\u{2010}known"), vec![7, 12])
     }
 
     #[test]

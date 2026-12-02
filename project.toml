@@ -1,6 +1,6 @@
 [project]
 id = "github.com/gossamer-lang/gui-engine-gos"
-version = "0.7.0"
+version = "0.8.0"
 gossamer-version = "^v0.87.0"
 authors = ["Dan Pozmanter"]
 license = "Apache 2.0"

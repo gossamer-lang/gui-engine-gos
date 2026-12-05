@@ -522,12 +522,26 @@ fn names_another_terminal(name: &str) -> bool {
             .any(|p| name.starts_with(p))
 }
 
+// The desktop's startup-notification id (X11) and activation token (Wayland)
+// for the launch that started the application. They belong to that launch: a
+// program started in the terminal that claimed one would present a stale
+// timestamp, and the window manager would open its window behind others.
+const LAUNCH_CONTEXT: &[&str] = &["DESKTOP_STARTUP_ID", "XDG_ACTIVATION_TOKEN"];
+
+// Whether the inherited variable `name` is the application's own launch context.
+fn names_the_launch(name: &str) -> bool {
+    LAUNCH_CONTEXT.contains(&name)
+}
+
 /// The environment a program in this terminal starts with: the inherited one
-/// without another terminal's names for itself, this terminal's own, then
-/// `command`'s variables.
+/// without another terminal's names for itself or the application's launch
+/// context, this terminal's own, then `command`'s variables.
 pub(crate) fn environment(builder: &mut portable_pty::CommandBuilder, command: &super::Command) {
     for (key, _) in std::env::vars_os() {
-        if key.to_str().is_some_and(names_another_terminal) {
+        if key
+            .to_str()
+            .is_some_and(|k| names_another_terminal(k) || names_the_launch(k))
+        {
             builder.env_remove(&key);
         }
     }
@@ -562,7 +576,9 @@ mod tests {
 
     use parking_lot::Mutex;
 
-    use super::{BATCH, Handoff, Notify, Output, Queue, Sink, names_another_terminal};
+    use super::{
+        BATCH, Handoff, Notify, Output, Queue, Sink, names_another_terminal, names_the_launch,
+    };
 
     fn output(sink: Sink) -> (Output, Arc<Handoff>) {
         let handoff = Arc::new(Handoff::new());
@@ -811,6 +827,16 @@ mod tests {
         }
         for name in ["TERM", "COLORTERM", "HOME", "PATH", "KITTYCAT"] {
             assert!(!names_another_terminal(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_applications_launch_context_is_left_behind() {
+        for name in ["DESKTOP_STARTUP_ID", "XDG_ACTIVATION_TOKEN"] {
+            assert!(names_the_launch(name), "{name}");
+        }
+        for name in ["DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE", "HOME"] {
+            assert!(!names_the_launch(name), "{name}");
         }
     }
 }

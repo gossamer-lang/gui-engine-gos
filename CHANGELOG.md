@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.1 - Shells leave the launch id behind
+
+- Programs started in a terminal no longer inherit the application's startup id or activation token, so their windows open in front.
+- Builds on windowing-gos 0.4.6. Requires Gossamer 0.87.0.
+
 ## 0.8.0 - Unicode data from ICU4X
 
 - Bidi classes, mirroring, line break classes, scripts, and emoji presentation come from ICU4X instead of the engine's own Unicode 15.1 tables, so characters added since then order, break, and shape correctly.

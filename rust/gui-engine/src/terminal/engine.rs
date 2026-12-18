@@ -581,6 +581,9 @@ impl Engine {
             Box::new(Replies(notes.clone())),
         );
         term.set_notification_handler(Box::new(Alerts(notes.clone())));
+        // A view opens without keyboard focus until the window gives it, and
+        // the terminal must agree so a focus report says which side it is on.
+        term.focus_changed(false);
         let clipboard: Arc<dyn Clipboard> = Arc::new(Clip(notes.clone()));
         term.set_clipboard(&clipboard);
         Ok(Self {
@@ -1447,5 +1450,19 @@ mod tests {
         e.resize(8, 20, (0, 0)).unwrap();
         assert_eq!(e.charged_bytes(), high);
         assert!(e.text().contains("preserved"));
+    }
+    #[test]
+    fn a_new_view_reports_no_focus_when_tracking_starts() {
+        let mut e = Engine::new(4, 20, 10, 4 * 1024 * 1024, Budget::new(8 * 1024 * 1024)).unwrap();
+        e.process(b"\x1b[?1004h").unwrap();
+        assert_eq!(e.take_replies(), b"\x1b[O");
+    }
+    #[test]
+    fn the_first_focus_after_tracking_starts_reaches_the_program() {
+        let mut e = Engine::new(4, 20, 10, 4 * 1024 * 1024, Budget::new(8 * 1024 * 1024)).unwrap();
+        e.process(b"\x1b[?1004h").unwrap();
+        let _ = e.take_replies();
+        e.focus(true);
+        assert_eq!(e.take_replies(), b"\x1b[I");
     }
 }

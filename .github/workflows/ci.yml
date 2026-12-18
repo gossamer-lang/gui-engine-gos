@@ -12,11 +12,11 @@ permissions:
 env:
   GOSSAMER_REPO: gossamer-lang/gossamer
   # The toolchain release CI installs: the one this library requires.
-  GOSSAMER_VERSION: v0.87.0
+  GOSSAMER_VERSION: v0.93.3
   WINDOWING_REPO: gossamer-lang/windowing-gos
   # The windowing release project.toml depends on. The Rust crates check
   # against a checkout of the same tag beside this one.
-  WINDOWING_REF: v0.4.6
+  WINDOWING_REF: v0.4.8
   RUSTUP_TOOLCHAIN: 1.95.0
   # Every job draws into SDL's offscreen driver, which needs no display.
   SDL_VIDEO_DRIVER: offscreen
@@ -28,7 +28,7 @@ jobs:
     name: fmt, lint, check (Gossamer)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Install SDL's build dependencies
         run: |
           sudo apt-get update
@@ -81,10 +81,10 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           path: gui-engine-gos
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           repository: ${{ env.WINDOWING_REPO }}
           path: windowing-gos

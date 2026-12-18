@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.2 - Focus reports in terminal views
+
+- Programs that track focus (DECSET 1004), such as vim, learn the current focus as soon as they turn tracking on, and hear the first time the view takes focus.
+- Requires Gossamer 0.93.3 and windowing-gos 0.4.8.
+
 ## 0.8.1 - Shells leave the launch id behind
 
 - Programs started in a terminal no longer inherit the application's startup id or activation token, so their windows open in front.

@@ -1,6 +1,6 @@
 [package]
 name = "gui-engine"
-version = "0.8.1"
+version = "0.8.2"
 edition = "2024"
 publish = false
 
@@ -22,7 +22,7 @@ pulldown-cmark = { version = "=0.13.6", optional = true }
 ropey = "=1.6.1"
 # The program's build links windowing-gos's copy, which its own binding
 # carries; `gos` patches it in. Standalone Cargo runs patch it the same way.
-windowing = { package = "gos-windowing", version = "0.4.6" }
+windowing = { package = "gos-windowing", version = "0.4.8" }
 parking_lot = "0.12"
 # A terminal reader spins briefly before it waits for more output.
 parking_lot_core = "0.9"
@@ -59,7 +59,7 @@ unicode-segmentation = "1"
 # Fetches over HTTPS with Rustls and the Mozilla roots, as Gossamer's own
 # HTTP client does.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
-wezterm-term = { git = "https://github.com/gossamer-lang/wezterm-lite", tag = "v0.1.10", features = ["images"] }
+wezterm-term = { git = "https://github.com/gossamer-lang/wezterm-lite", tag = "v0.1.11", features = ["images"] }
 portable-pty = "=0.9.0"
 encoding_rs = "0.8"
 regex = "1"

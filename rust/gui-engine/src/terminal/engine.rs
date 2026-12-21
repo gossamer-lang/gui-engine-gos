@@ -843,32 +843,10 @@ impl Engine {
         });
         out
     }
-    /// The text between two visible cell positions, end excluded, as a copy
-    /// would take it: a line's trailing blanks are left out, a tab copies as
-    /// a tab, and a wrapped line runs on without a line break.
-    pub fn copy(&self, start: (u16, u16), end: (u16, u16)) -> String {
-        if end <= start {
-            return String::new();
-        }
-        let (_, cols) = self.size();
-        let last = if end.1 == 0 {
-            (end.0 - 1, cols - 1)
-        } else {
-            (end.0, end.1 - 1)
-        };
-        let mut out = String::new();
-        self.with_visible_lines(|lines| {
-            out = self.copy_lines(
-                &lines[usize::from(start.0)..=usize::from(last.0)],
-                start.1,
-                last.1,
-            );
-        });
-        out
-    }
-    /// The text between two positions in stable rows (see
-    /// `stable_top`), end excluded, as `copy` takes it; the rows need not be
-    /// on screen.
+    /// The text between two positions in stable rows (see `stable_top`), end
+    /// excluded, as a copy would take it: a line's trailing blanks are left
+    /// out, a tab copies as a tab, and a wrapped line runs on without a line
+    /// break. The rows need not be on screen.
     pub fn copy_stable(&self, start: (isize, u16), end: (isize, u16)) -> String {
         if end <= start {
             return String::new();
@@ -1067,7 +1045,8 @@ impl Engine {
                 },
                 end: super::Cell {
                     row: row(z.end_y),
-                    col: z.end_x as i64,
+                    // The terminal core answers the zone's last cell.
+                    col: z.end_x as i64 + 1,
                 },
             })
             .collect()
@@ -1219,7 +1198,7 @@ mod tests {
         let frame = e.frame().unwrap();
         assert!(frame.cells()[0][2..8].iter().all(|c| c.text.is_empty()));
         assert_eq!(frame.cells()[0][8].text.as_str(), "c");
-        assert_eq!(e.copy((0, 0), (0, 10)), "ab\tcd");
+        assert_eq!(e.copy_stable((0, 0), (0, 10)), "ab\tcd");
     }
     #[test]
     fn lines_rewrap_when_the_screen_narrows_and_rejoin_when_it_widens() {
@@ -1430,6 +1409,10 @@ mod tests {
             .map(|z| z.start.row)
             .collect();
         assert_eq!(prompts, [0, 2, 4]);
+        let zones = e.zones();
+        let output = zones.iter().find(|z| z.kind == ZoneKind::Output).unwrap();
+        assert_eq!((output.start.row, output.start.col), (1, 0));
+        assert_eq!((output.end.row, output.end.col), (1, 4));
         let rows = e.rows();
         assert!(rows[2].text.starts_with("$ cmd1"), "{rows:?}");
     }

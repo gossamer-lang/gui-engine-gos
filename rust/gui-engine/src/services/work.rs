@@ -437,10 +437,15 @@ mod tests {
                 .unwrap();
             head
         });
-        let request = work(Operation::Fetch(
-            format!("http://{address}/latest"),
-            vec![("User-Agent".into(), "probe/1".into())],
-        ));
+        // The longest deadline a fetch takes: what is asked and answered does
+        // not depend on how busy the machine is.
+        let request = Work {
+            timeout_ms: 600_000,
+            ..work(Operation::Fetch(
+                format!("http://{address}/latest"),
+                vec![("User-Agent".into(), "probe/1".into())],
+            ))
+        };
         let context = Context::standalone(Duration::from_secs(5));
         let answer = request.answer(&context, &mut |_, _| {});
         let head = server.join().unwrap();

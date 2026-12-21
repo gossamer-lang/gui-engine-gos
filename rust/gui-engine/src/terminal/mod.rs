@@ -175,6 +175,8 @@ pub struct Snapshot {
     pub scrolled: i64,
     /// Rows of history kept above the screen.
     pub history: i64,
+    /// The selection in cells of the view: a row above it is negative, and
+    /// one below it `rows` or more.
     pub selection: Option<(Cell, Cell)>,
     pub reserved_bytes: i64,
     /// The program's process id, 0 without a program.
@@ -209,10 +211,11 @@ struct Entry {
     foreground: Option<(String, String)>,
     budget: Budget,
     _lease: Lease,
-    selection: Option<(Cell, Cell)>,
+    /// The selection's anchor and caret, on the rows of the buffer they were
+    /// made on, so it stays on its text as the view and the history move.
+    selection: Option<(modes::Place, modes::Place)>,
     // Whether the application last heard that text is selected.
     selection_reported: bool,
-    scrolled: usize,
     exit: Option<Result<u32, String>>,
     exit_reported: bool,
     title_seen: u64,
@@ -280,6 +283,8 @@ struct Entry {
     flash_until: i64,
     /// The pointer is dragging the scrollbar's thumb.
     scrollbar_drag: bool,
+    /// The pointer's place in the view while it drags a selection.
+    selecting: Option<(i64, i64)>,
 }
 
 /// A program opened on its pseudo-terminal, waiting for the screen's size.
@@ -415,7 +420,6 @@ pub fn create(options: &Options, budget: Budget) -> Result<i64, String> {
             _lease: lease,
             selection: None,
             selection_reported: false,
-            scrolled: 0,
             exit: None,
             exit_reported: false,
             title_seen: 0,
@@ -448,6 +452,7 @@ pub fn create(options: &Options, budget: Budget) -> Result<i64, String> {
             bells_flashed: 0,
             flash_until: 0,
             scrollbar_drag: false,
+            selecting: None,
         },
     );
     Ok(id)
@@ -543,17 +548,25 @@ pub fn set_encoding(id: i64, label: &str) -> Result<(), String> {
     })
 }
 
+/// Parses `bytes` into the screen. The main and the alternate screen number
+/// their rows apart, so a switch between them drops the selection.
+fn show_output(entry: &mut Entry, bytes: &[u8]) -> Result<(), String> {
+    let alternate = entry.engine.alternate_screen();
+    entry.engine.process(bytes)?;
+    if entry.engine.alternate_screen() != alternate {
+        entry.selection = None;
+    }
+    entry.revision += 1;
+    Ok(())
+}
+
 /// Parses output terminal `id`'s program wrote, answering what the program
 /// asked of the terminal.
 fn take_output(entry: &mut Entry, bytes: &[u8]) {
-    let processed = match &mut entry.charset {
-        Some(charset) => entry.engine.process(charset.decode(bytes).as_bytes()),
-        None => entry.engine.process(bytes),
-    };
-    if processed.is_ok() {
-        entry.revision += 1;
-        if entry.scroll_on_output && entry.scrolled != 0 {
-            entry.scrolled = 0;
+    let decoded = entry.charset.as_mut().map(|charset| charset.decode(bytes));
+    let bytes = decoded.as_ref().map_or(bytes, |text| text.as_bytes());
+    if show_output(entry, bytes).is_ok() {
+        if entry.scroll_on_output {
             entry.engine.scroll(0);
         }
         // A synchronized frame shows once the program ends it.
@@ -642,11 +655,7 @@ pub fn feed(id: i64, bytes: &[u8]) -> Result<(), String> {
     if bytes.len() > FEED_LIMIT {
         return Err("terminal feed exceeds 1 MiB".into());
     }
-    with(id, |entry| {
-        entry.engine.process(bytes)?;
-        entry.revision += 1;
-        Ok(())
-    })
+    with(id, |entry| show_output(entry, bytes))
 }
 
 /// Sends `bytes` to the program as typed input, showing the live screen.
@@ -895,8 +904,7 @@ fn settle_input(entry: &mut Entry) {
         entry.synchronized = false;
         entry.revision += 1;
     }
-    if entry.scrolled != 0 && entry.scroll_on_keystroke {
-        entry.scrolled = 0;
+    if entry.engine.scrollback() != 0 && entry.scroll_on_keystroke {
         entry.engine.scroll(0);
         entry.revision += 1;
     }
@@ -953,32 +961,89 @@ fn resize_entry(entry: &mut Entry, rows: u16, cols: u16, cell: (u16, u16)) -> Re
 /// answering how far back it now is.
 pub fn scroll(id: i64, rows: i64) -> Result<i64, String> {
     with(id, |entry| {
-        let target = (entry.scrolled as i64).saturating_add(rows).max(0) as usize;
+        let from = entry.engine.scrollback();
+        let target = (from as i64).saturating_add(rows).max(0) as usize;
         entry.engine.scroll(target);
         let reached = entry.engine.scrollback();
-        if reached != entry.scrolled {
-            entry.scrolled = reached;
+        if reached != from {
             entry.revision += 1;
         }
         Ok(reached as i64)
     })
 }
 
-/// Selects the cells from `anchor` to `caret`; `None` clears the selection.
+/// Selects the cells from `anchor` to `caret`, which may lie off the view, in
+/// the history or below; `None` clears the selection.
 pub fn select(id: i64, range: Option<(Cell, Cell)>) -> Result<(), String> {
     with(id, |entry| {
-        let (rows, cols) = entry.engine.size();
-        let clamp = |cell: Cell| Cell {
-            row: cell.row.clamp(0, i64::from(rows) - 1),
-            col: cell.col.clamp(0, i64::from(cols)),
-        };
-        let range = range.map(|(a, b)| (clamp(a), clamp(b)));
-        if entry.selection != range {
-            entry.selection = range;
-            entry.revision += 1;
+        let range = range.map(|(a, b)| (place_of(entry, a), place_of(entry, b)));
+        set_selection(entry, range);
+        Ok(())
+    })
+}
+
+/// Moves the selection's caret to `caret`, keeping its anchor. Without a
+/// selection nothing changes.
+pub(crate) fn extend_selection(id: i64, caret: Cell) -> Result<(), String> {
+    with(id, |entry| {
+        if let Some((anchor, _)) = entry.selection {
+            let caret = place_of(entry, caret);
+            set_selection(entry, Some((anchor, caret)));
         }
         Ok(())
     })
+}
+
+/// Selects every row the terminal keeps, from its oldest to its last one
+/// with text.
+pub fn select_all(id: i64) -> Result<(), String> {
+    with(id, |entry| {
+        let engine = &entry.engine;
+        let (rows, cols) = engine.size();
+        let first = engine.stable_first();
+        let end = engine.stable_live() + rows as isize;
+        let last = (first..end)
+            .rev()
+            .find(|row| !engine.stable_row_text(*row).trim_end().is_empty());
+        set_selection(entry, last.map(|last| ((first, 0), (last, cols))));
+        Ok(())
+    })
+}
+
+fn set_selection(entry: &mut Entry, range: Option<(modes::Place, modes::Place)>) {
+    if entry.selection != range {
+        entry.selection = range;
+        entry.revision += 1;
+    }
+}
+
+// The place in the buffer of view cell `cell`, the nearest one it keeps.
+fn place_of(entry: &Entry, cell: Cell) -> modes::Place {
+    let engine = &entry.engine;
+    let (rows, cols) = engine.size();
+    let last = engine.stable_live() + rows as isize - 1;
+    let row = (engine.stable_top() as i64).saturating_add(cell.row);
+    (
+        row.clamp(engine.stable_first() as i64, last as i64) as isize,
+        cell.col.clamp(0, i64::from(cols)) as u16,
+    )
+}
+
+// The part of the selection the buffer still keeps, in buffer order.
+fn kept_selection(entry: &Entry) -> Option<(modes::Place, modes::Place)> {
+    let (a, b) = entry.selection?;
+    let oldest = (entry.engine.stable_first(), 0);
+    Some((a.min(b).max(oldest), a.max(b).max(oldest)))
+}
+
+// The selection in cells of the view, in buffer order.
+fn shown_selection(entry: &Entry) -> Option<(Cell, Cell)> {
+    let top = entry.engine.stable_top();
+    let cell = |(row, col): modes::Place| Cell {
+        row: (row - top) as i64,
+        col: i64::from(col),
+    };
+    kept_selection(entry).map(|(start, end)| (cell(start), cell(end)))
 }
 
 /// The selected text, empty without a selection.
@@ -1016,18 +1081,9 @@ pub fn save_text(id: i64, path: &str, selection: bool) -> Result<i64, String> {
 }
 
 fn selected_text(entry: &Entry) -> String {
-    let Some((a, b)) = entry.selection else {
-        return String::new();
-    };
-    let (start, end) = if (a.row, a.col) <= (b.row, b.col) {
-        (a, b)
-    } else {
-        (b, a)
-    };
-    entry.engine.copy(
-        (start.row as u16, start.col as u16),
-        (end.row as u16, end.col as u16),
-    )
+    kept_selection(entry).map_or_else(String::new, |(start, end)| {
+        entry.engine.copy_stable(start, end)
+    })
 }
 
 /// The terminal's state.
@@ -1057,9 +1113,9 @@ pub fn snapshot(id: i64) -> Result<Snapshot, String> {
                 Some(Ok(code)) => Some(i64::from(*code)),
                 _ => None,
             },
-            scrolled: entry.scrolled as i64,
+            scrolled: engine.scrollback() as i64,
             history: entry.engine.history() as i64,
-            selection: entry.selection,
+            selection: shown_selection(entry),
             reserved_bytes: (entry.engine.charged_bytes() + entry.engine.image_bytes()) as i64,
             pid: i64::from(pid),
             busy: entry
@@ -1220,7 +1276,7 @@ pub(crate) fn pump(budget: &Budget, held: bool) -> (bool, Vec<UiMsg>) {
         if entry.paste.is_some() {
             feed_paste(entry);
         }
-        let selected = entry.selection.is_some_and(|(a, b)| a != b);
+        let selected = kept_selection(entry).is_some_and(|(a, b)| a != b);
         if selected != entry.selection_reported {
             entry.selection_reported = selected;
             events.push(UiMsg::Terminal(*id, Event::Selected(selected)));

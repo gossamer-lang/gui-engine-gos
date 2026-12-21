@@ -1658,6 +1658,128 @@ mod session {
         .unwrap();
     }
 
+    // A view of 40 numbered lines, the last ones on its 8 or so rows.
+    fn forty_lines(name: &str) -> (crate::Session, i64) {
+        crate::services::clipboard::use_memory(true);
+        let script = "i=0; while [ $i -lt 40 ]; do echo line $i; i=$((i+1)); done; \
+                      printf 'ready\\r\\n'; read x";
+        let (mut s, id, _) = shown_program(name, script);
+        s.flush().unwrap();
+        (s, id)
+    }
+
+    // The window point in the left half of a cell, which selects from it.
+    fn point(row: i64, col: i64) -> (i64, i64) {
+        let (x, y) = cell_point(row, col);
+        (x as i64 - 2, y as i64)
+    }
+
+    #[test]
+    fn the_wheel_extends_a_selection_being_dragged_into_the_history() {
+        crate::testing::on_ui_thread(|| {
+            let config = crate::services::private_test_config();
+            let _defer = scopeguard::guard((), |_| crate::services::remove_test_config(&config));
+            let (mut s, id) = forty_lines("drag-wheel");
+            let top = rows(id).unwrap().len() as i64 - snapshot(id).unwrap().rows;
+            let from = point(3, 6);
+            s.press_pointer(from.0, from.1).unwrap();
+            let to = point(1, 0);
+            s.move_pointer(to.0, to.1, true).unwrap();
+            for _ in 0..4 {
+                s.scroll_at(to.0, to.1, 1.0).unwrap();
+            }
+            let back = snapshot(id).unwrap().scrolled;
+            assert!(back > 0);
+            s.release_pointer(to.0, to.1).unwrap();
+            let copied = copy(id).unwrap();
+            let lines: Vec<&str> = copied.lines().collect();
+            assert_eq!(lines.len() as i64, 3 + back, "{copied}");
+            assert_eq!(lines[0], format!("line {}", top + 1 - back), "{copied}");
+            // Scrolling after the release leaves the selection as it was.
+            s.scroll_at(to.0, to.1, 1.0).unwrap();
+            assert_eq!(copy(id).unwrap(), copied);
+            // Shift and a click move its end.
+            let shift = windowing::Mods {
+                shift: true,
+                ..windowing::Mods::default()
+            };
+            let end = point(0, 0);
+            s.click_with(end.0, end.1, shift).unwrap();
+            let extended = copy(id).unwrap();
+            assert!(extended.len() > copied.len(), "{extended}");
+            assert!(extended.ends_with(&copied), "{extended}");
+            close(id);
+            s.shutdown();
+        })
+    }
+
+    #[test]
+    fn a_drag_held_past_an_edge_scrolls_and_selects_until_it_ends() {
+        crate::testing::on_ui_thread(|| {
+            let config = crate::services::private_test_config();
+            let _defer = scopeguard::guard((), |_| crate::services::remove_test_config(&config));
+            let (mut s, id) = forty_lines("drag-edge");
+            let from = point(3, 6);
+            s.press_pointer(from.0, from.1).unwrap();
+            s.move_pointer(point(0, 0).0, -4, true).unwrap();
+            s.advance(400).unwrap();
+            let reached = snapshot(id).unwrap().scrolled;
+            assert!(reached > 1, "{reached}");
+            // Farther out scrolls faster, to the oldest row at most.
+            s.move_pointer(point(0, 0).0, -400, true).unwrap();
+            s.advance(3000).unwrap();
+            let shown = snapshot(id).unwrap();
+            assert_eq!(shown.scrolled, shown.history);
+            assert!(copy(id).unwrap().starts_with("line 0\nline 1\n"));
+            // Back inside, and after the release, the view stays.
+            let inside = point(1, 0);
+            s.move_pointer(inside.0, inside.1, true).unwrap();
+            s.advance(400).unwrap();
+            assert_eq!(snapshot(id).unwrap().scrolled, shown.history);
+            s.move_pointer(10, 4000, true).unwrap();
+            s.release_pointer(10, 4000).unwrap();
+            let left = snapshot(id).unwrap().scrolled;
+            s.advance(400).unwrap();
+            assert_eq!(snapshot(id).unwrap().scrolled, left);
+            close(id);
+            s.shutdown();
+        })
+    }
+
+    #[test]
+    fn a_drag_goes_on_selecting_when_the_program_starts_taking_the_mouse() {
+        crate::testing::on_ui_thread(|| {
+            let config = crate::services::private_test_config();
+            let _defer = scopeguard::guard((), |_| crate::services::remove_test_config(&config));
+            let (mut s, id) = forty_lines("drag-grabbed");
+            let (from, to) = (point(3, 6), point(2, 0));
+            s.press_pointer(from.0, from.1).unwrap();
+            feed(id, b"\x1b[?1002h\x1b[?1006h").unwrap();
+            s.move_pointer(to.0, to.1, true).unwrap();
+            s.release_pointer(to.0, to.1).unwrap();
+            assert_eq!(copy(id).unwrap().lines().count(), 2);
+            close(id);
+            s.shutdown();
+        })
+    }
+
+    #[test]
+    fn select_all_takes_the_history_and_leaves_out_the_blank_rows_after_the_text() {
+        crate::testing::on_ui_thread(|| {
+            let config = crate::services::private_test_config();
+            let _defer = scopeguard::guard((), |_| crate::services::remove_test_config(&config));
+            let (mut s, id) = forty_lines("select-all");
+            s.set_focus(0, "term");
+            s.run_command(0, "edit.select-all");
+            let copied = copy(id).unwrap();
+            assert!(copied.starts_with("line 0\nline 1\n"), "{copied}");
+            assert!(copied.ends_with("line 39\nready"), "{copied}");
+            assert_eq!(snapshot(id).unwrap().scrolled, 0);
+            close(id);
+            s.shutdown();
+        })
+    }
+
     #[test]
     fn a_double_click_selects_a_word_and_copy_on_select_copies_it() {
         crate::testing::on_ui_thread(|| {
@@ -1676,6 +1798,20 @@ mod session {
             button(&mut s, cell_point(1, 9), 2);
             assert_eq!(copy(id).unwrap(), "/usr/local/bin");
             assert_eq!(crate::services::clipboard::text(), "/usr/local/bin");
+            // The pointer stirring in its cell leaves the word whole.
+            let (x, y) = cell_point(1, 9);
+            s.inject(&windowing::Event::ButtonDown {
+                window: s.windows[0].native.id(),
+                button: windowing::MouseButton::Left,
+                x,
+                y,
+                clicks: 2,
+                source: windowing::PointerSource::Mouse,
+            })
+            .unwrap();
+            s.move_pointer(x as i64 + 1, y as i64, true).unwrap();
+            s.release_pointer(x as i64 + 1, y as i64).unwrap();
+            assert_eq!(copy(id).unwrap(), "/usr/local/bin");
             // A double click on a blank selects nothing new.
             button(&mut s, cell_point(1, 3), 2);
             assert_eq!(crate::services::clipboard::text(), "/usr/local/bin");
@@ -2014,6 +2150,67 @@ fn a_long_history_opens_within_its_byte_limit_and_keeps_the_newest_rows() {
         create(&small, budget).unwrap_err(),
         "terminal screen exceeds its byte budget"
     );
+}
+
+#[test]
+fn a_selection_stays_on_its_text_as_the_view_and_the_history_move() {
+    let id = create(&options(4, 20, 6), Budget::new(64 * 1024 * 1024)).unwrap();
+    let line = |n: i64| format!("\r\nline {n:02}").into_bytes();
+    let row = |id: i64| snapshot(id).unwrap().selection.map(|(a, b)| (a.row, b.row));
+    for n in 0..8 {
+        feed(id, &line(n)).unwrap();
+    }
+    select(id, Some((Cell { row: 1, col: 0 }, Cell { row: 2, col: 7 }))).unwrap();
+    assert_eq!(copy(id).unwrap(), "line 05\nline 06");
+    scroll(id, 3).unwrap();
+    assert_eq!(row(id), Some((4, 5)));
+    assert_eq!(copy(id).unwrap(), "line 05\nline 06");
+    scroll(id, -3).unwrap();
+    feed(id, &line(8)).unwrap();
+    feed(id, &line(9)).unwrap();
+    assert_eq!(row(id), Some((-1, 0)));
+    assert_eq!(copy(id).unwrap(), "line 05\nline 06");
+    // Rows the history drops leave the selection; the rest of it stays.
+    for n in 10..16 {
+        feed(id, &line(n)).unwrap();
+    }
+    assert_eq!(copy(id).unwrap(), "line 06");
+    for n in 16..20 {
+        feed(id, &line(n)).unwrap();
+    }
+    assert_eq!(copy(id).unwrap(), "");
+    // Cells off the screen are the history's, as far as it goes.
+    select(
+        id,
+        Some((Cell { row: -2, col: 0 }, Cell { row: 0, col: 7 })),
+    )
+    .unwrap();
+    assert_eq!(copy(id).unwrap(), "line 14\nline 15\nline 16");
+    select(
+        id,
+        Some((Cell { row: -99, col: 0 }, Cell { row: 99, col: 20 })),
+    )
+    .unwrap();
+    assert_eq!(copy(id).unwrap().lines().count(), 10);
+    // The alternate screen has rows of its own.
+    feed(id, b"\x1b[?1049h").unwrap();
+    assert_eq!(snapshot(id).unwrap().selection, None);
+    close(id);
+}
+
+#[test]
+fn scrolling_back_starts_from_the_rows_shown_after_output_arrived() {
+    let id = create(&options(4, 20, 50), Budget::new(64 * 1024 * 1024)).unwrap();
+    for n in 0..20 {
+        feed(id, format!("line {n:02}\r\n").as_bytes()).unwrap();
+    }
+    scroll(id, 5).unwrap();
+    for n in 20..24 {
+        feed(id, format!("line {n:02}\r\n").as_bytes()).unwrap();
+    }
+    assert_eq!(snapshot(id).unwrap().scrolled, 9);
+    assert_eq!(scroll(id, 1).unwrap(), 10);
+    close(id);
 }
 
 #[test]

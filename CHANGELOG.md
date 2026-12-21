@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.3 - Terminal selections in the scrollback
+
+- A terminal selection stays on its text while the view scrolls and output arrives, instead of on its place on the screen.
+- Dragging a selection past the top or bottom edge scrolls and goes on selecting, faster the farther out the pointer is; the wheel extends a selection being dragged; Shift and a click move its end.
+- Select All takes the whole scrollback, not just the rows on the screen.
+- `select` takes rows off the view, and a snapshot's `selection` can have them.
+- Scrolling a terminal starts from the rows it shows, also when output arrived since it last scrolled.
+- A zone the shell marked ends after its last character, so selecting a command's output takes all of it.
+
 ## 0.8.2 - Focus reports in terminal views
 
 - Programs that track focus (DECSET 1004), such as vim, learn the current focus as soon as they turn tracking on, and hear the first time the view takes focus.

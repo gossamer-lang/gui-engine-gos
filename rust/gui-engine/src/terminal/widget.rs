@@ -264,6 +264,11 @@ pub(super) const PAD: i64 = 4;
 // The scrollbar's width in interface units.
 const SCROLLBAR: i64 = 10;
 const WHEEL_ROWS: i64 = 3;
+
+/// The timer that scrolls while a selection is dragged past an edge, and the
+/// milliseconds between its scrolls.
+const DRAG_TIMER: &str = "drag-scroll";
+const DRAG_SCROLL_MS: i64 = 50;
 /// Layout bytes kept per screen cell: room for two screens of runs at about
 /// 160 bytes a cell (a glyph's layout plus each run's own), the screen the
 /// last paint drew and the one a paint draws, so rows that scroll or stay
@@ -1062,12 +1067,12 @@ pub fn paint_terminal(v: &View, node: &Node, cx: &mut PaintCx) {
         }
         Ok::<_, String>((
             frame,
-            entry.selection,
+            super::shown_selection(entry),
             entry.hovered.clone(),
             colors,
             highlighted,
             (
-                entry.scrolled as i64,
+                entry.engine.scrollback() as i64,
                 entry.engine.history() as i64,
                 entry.flash_until,
             ),
@@ -1523,33 +1528,11 @@ fn copy_mode_key(v: &View, key: Key, shift: bool, rows: i64) {
         };
         if let Some(back) = target {
             e.engine.scroll(back.max(0) as usize);
-            e.scrolled = e.engine.scrollback();
         }
-        // The selection shows where it crosses the view.
-        let top = e.engine.stable_top();
+        // The cell the cursor is on is part of the selection.
         e.selection = anchor.map(|anchor| {
-            let (a, b) = if anchor <= (row, col) {
-                (anchor, (row, col))
-            } else {
-                ((row, col), anchor)
-            };
-            let shown = |(r, c): modes::Place, end: bool| {
-                let view = r - top;
-                if view < 0 {
-                    Cell { row: 0, col: 0 }
-                } else if view >= rows {
-                    Cell {
-                        row: rows as i64 - 1,
-                        col: i64::from(cols),
-                    }
-                } else {
-                    Cell {
-                        row: view as i64,
-                        col: i64::from(c) + i64::from(end),
-                    }
-                }
-            };
-            (shown(a, false), shown(b, true))
+            let (start, (end_row, end_col)) = (anchor.min((row, col)), anchor.max((row, col)));
+            (start, (end_row, end_col + 1))
         });
         e.revision += 1;
     });
@@ -1951,10 +1934,14 @@ fn ime_area(v: &View, cx: &mut EventCx) {
 }
 
 /// Whether pointer events go to the program: it asked for the mouse, the
-/// view shows the live screen, and Shift does not keep them for selecting.
+/// view shows the live screen, and Shift does not keep them for selecting. A
+/// selection being dragged keeps them until it ends.
 fn reporting(v: &View, mods: windowing::Mods) -> bool {
     !mods.shift
-        && with_entry(v.terminal, |e| e.engine.mouse_grabbed() && e.scrolled == 0).unwrap_or(false)
+        && with_entry(v.terminal, |e| {
+            e.engine.mouse_grabbed() && e.engine.scrollback() == 0 && e.selecting.is_none()
+        })
+        .unwrap_or(false)
 }
 
 fn modifiers(mods: windowing::Mods) -> KeyModifiers {
@@ -2072,16 +2059,25 @@ pub fn terminal_event(v: &View, node: &Node, ev: &Event, _st: &mut StateStore, c
                     );
                     let _ = super::select(v.terminal, Some(line));
                     selected(v);
+                    start_drag(v, (*x, *y), cx);
                 }
                 MouseButton::Left if *clicks == 2 => {
                     if let Some(word) = word_at(v, at) {
                         let _ = super::select(v.terminal, Some(word));
                         selected(v);
+                        start_drag(v, (*x, *y), cx);
                     }
                 }
                 MouseButton::Left => {
-                    let _ = super::select(v.terminal, Some((at, at)));
-                    cx.capture_pointer(&v.id);
+                    // Shift and a click move the end of the selection there is.
+                    let extends = mods.shift
+                        && with_entry(v.terminal, |e| e.selection.is_some()).unwrap_or(false);
+                    let _ = if extends {
+                        super::extend_selection(v.terminal, at)
+                    } else {
+                        super::select(v.terminal, Some((at, at)))
+                    };
+                    start_drag(v, (*x, *y), cx);
                 }
                 MouseButton::Middle => {
                     paste(v, &crate::services::clipboard::primary_text(), cx);
@@ -2107,13 +2103,35 @@ pub fn terminal_event(v: &View, node: &Node, ev: &Event, _st: &mut StateStore, c
             pressed: true,
             ..
         } => {
-            let at = cell_at(v, &cx.theme, *x, *y, rows, cols);
-            let anchor = with_entry(v.terminal, |e| e.selection.map(|(a, _)| a)).flatten();
-            if let Some(anchor) = anchor {
-                let _ = super::select(v.terminal, Some((anchor, at)));
+            let Some(before) = with_entry(v.terminal, |e| e.selecting).flatten() else {
+                return;
+            };
+            with_entry(v.terminal, |e| e.selecting = Some((*x, *y)));
+            let waiting = rows_past_edge(v, &cx.theme, before.1, rows) != 0;
+            // A pointer that stays in its cell leaves a word or a line whole.
+            let cell = |(x, y)| cell_at(v, &cx.theme, x, y, rows, cols);
+            if cell(before) != cell((*x, *y)) {
+                drag_selection(v, &cx.theme, rows, cols);
+                redraw(cx);
+            }
+            // The timer already running goes on at the new distance.
+            if !waiting && rows_past_edge(v, &cx.theme, *y, rows) != 0 {
+                cx.start_timer(&v.id, DRAG_TIMER, DRAG_SCROLL_MS);
+            }
+        }
+        Event::Timer(tag) if tag == DRAG_TIMER => {
+            let Some((_, y)) = with_entry(v.terminal, |e| e.selecting).flatten() else {
+                return;
+            };
+            let past = rows_past_edge(v, &cx.theme, y, rows);
+            if past != 0 {
+                let _ = super::scroll(v.terminal, past);
+                drag_selection(v, &cx.theme, rows, cols);
+                cx.start_timer(&v.id, DRAG_TIMER, DRAG_SCROLL_MS);
                 redraw(cx);
             }
         }
+        Event::CaptureLost => end_drag(v, cx),
         Event::PointerMove {
             x,
             y,
@@ -2137,9 +2155,11 @@ pub fn terminal_event(v: &View, node: &Node, ev: &Event, _st: &mut StateStore, c
         }
         Event::PointerUp { .. } => {
             cx.release_pointer();
-            if with_entry(v.terminal, |e| std::mem::take(&mut e.scrollbar_drag)) == Some(true) {
+            if with_entry(v.terminal, |e| e.scrollbar_drag) == Some(true) {
+                end_drag(v, cx);
                 return redraw(cx);
             }
+            end_drag(v, cx);
             let collapsed = with_entry(v.terminal, |e| e.selection.is_some_and(|(a, b)| a == b));
             if collapsed == Some(true) {
                 let _ = super::select(v.terminal, None);
@@ -2169,7 +2189,7 @@ pub fn terminal_event(v: &View, node: &Node, ev: &Event, _st: &mut StateStore, c
             let program = reporting(v, *mods)
                 || (alternate == Some(true)
                     && !mods.shift
-                    && with_entry(v.terminal, |e| e.scrolled == 0).unwrap_or(false));
+                    && with_entry(v.terminal, |e| e.engine.scrollback() == 0).unwrap_or(false));
             if program && *dy != 0.0 {
                 let wheel = if *dy > 0.0 {
                     wezterm_term::MouseButton::WheelUp(1)
@@ -2179,8 +2199,9 @@ pub fn terminal_event(v: &View, node: &Node, ev: &Event, _st: &mut StateStore, c
                 report_pointer(v, &cx.theme, (*x, *y), MouseEventKind::Press, wheel, *mods);
                 cx.consume();
             } else if alternate == Some(false) && *dy != 0.0 {
-                let rows = if *dy > 0.0 { WHEEL_ROWS } else { -WHEEL_ROWS };
-                let _ = super::scroll(v.terminal, rows);
+                let wheel = if *dy > 0.0 { WHEEL_ROWS } else { -WHEEL_ROWS };
+                let _ = super::scroll(v.terminal, wheel);
+                drag_selection(v, &cx.theme, rows, cols);
                 redraw(cx);
             }
         }
@@ -2213,17 +2234,7 @@ pub fn terminal_event(v: &View, node: &Node, ev: &Event, _st: &mut StateStore, c
             let used = match name.as_str() {
                 "edit.copy" => copy_selection(v),
                 "edit.paste" => paste(v, &crate::services::clipboard::text(), cx),
-                "edit.select-all" => super::select(
-                    v.terminal,
-                    Some((
-                        Cell::default(),
-                        Cell {
-                            row: rows - 1,
-                            col: cols,
-                        },
-                    )),
-                )
-                .is_ok(),
+                "edit.select-all" => super::select_all(v.terminal).is_ok(),
                 // A menu opened from the keyboard is about no link; the
                 // command goes on to the context menu around the terminal.
                 "gui.context-menu" => {
@@ -2247,6 +2258,43 @@ pub fn terminal_event(v: &View, node: &Node, ev: &Event, _st: &mut StateStore, c
         }
         _ => {}
     }
+}
+
+// How many rows a selection dragged to view height `y` scrolls at a time:
+// back in the history above the rows, forward below them, and more the
+// farther out the pointer is.
+fn rows_past_edge(v: &View, theme: &Theme, y: i64, rows: i64) -> i64 {
+    let (_, lh, _) = metrics(v, theme);
+    let row = ((y - pad_of(v, theme)) as f64 / lh).floor() as i64;
+    if row < 0 {
+        -row
+    } else {
+        (rows - 1 - row).min(0)
+    }
+}
+
+// Starts dragging the selection just made from a press at `at`.
+fn start_drag(v: &View, at: (i64, i64), cx: &mut EventCx) {
+    with_entry(v.terminal, |e| e.selecting = Some(at));
+    cx.capture_pointer(&v.id);
+}
+
+// Takes the selection being dragged, if any, to the cell now under the
+// pointer.
+fn drag_selection(v: &View, theme: &Theme, rows: i64, cols: i64) {
+    if let Some((x, y)) = with_entry(v.terminal, |e| e.selecting).flatten() {
+        let at = cell_at(v, theme, x, y, rows, cols);
+        let _ = super::extend_selection(v.terminal, at);
+    }
+}
+
+// Ends a drag of the selection or the scrollbar.
+fn end_drag(v: &View, cx: &mut EventCx) {
+    with_entry(v.terminal, |e| {
+        e.selecting = None;
+        e.scrollbar_drag = false;
+    });
+    cx.cancel_timer(&v.id, DRAG_TIMER);
 }
 
 // The selection just made goes to the primary selection, and to the
@@ -2349,7 +2397,7 @@ fn drag_scrollbar(v: &View, node: &Node, y: i64, cx: &mut EventCx, at: Option<(i
     let area = Rect::from_size(node.size());
     let (rows, _) = grid(v, &theme, node.size());
     let Some((scrolled, history)) = with_entry(v.terminal, |e| {
-        (e.scrolled as i64, e.engine.history() as i64)
+        (e.engine.scrollback() as i64, e.engine.history() as i64)
     }) else {
         return false;
     };
@@ -2503,11 +2551,20 @@ pub fn terminal_semantics(v: &View, node: &Node) -> Option<AccessNode> {
         let frame = entry.engine.frame().ok()?;
         let (row, col) = frame.cursor();
         let caret = frame.byte_offset(row, col) as i64;
-        let selection = entry.selection.map(|(a, b)| {
-            let a = frame.byte_offset(a.row as u16, a.col as u16) as i64;
-            let b = frame.byte_offset(b.row as u16, b.col as u16) as i64;
-            (a.min(b), a.max(b))
-        });
+        // The value is the text of the rows shown, so what is selected off
+        // them counts as reaching to their edge.
+        let (rows, cols) = entry.engine.size();
+        let offset = |cell: Cell| {
+            let (row, col) = if cell.row < 0 {
+                (0, 0)
+            } else if cell.row >= i64::from(rows) {
+                (rows - 1, cols)
+            } else {
+                (cell.row as u16, cell.col as u16)
+            };
+            frame.byte_offset(row, col) as i64
+        };
+        let selection = super::shown_selection(entry).map(|(a, b)| (offset(a), offset(b)));
         Some((
             frame.text().to_string(),
             entry.engine.notifications().title.clone(),
